@@ -576,10 +576,18 @@ export class EntityRepository<T extends Entity> implements Repository<T> {
     const meta = repo.metadata;
     const { set, where } = args;
     const qb = createBulkQuery(client, repo, where);
-    const updateSet: Record<string, any> = Object.entries(set).reduce(
-      (prev, [k, v]) => ({ ...prev, [k]: valueOrID(v) }),
-      {},
-    );
+    const updateSet: Record<string, any> = {};
+
+    /*
+     * Relations are set by id, everything else may be a lazy value (a promise
+     * for a text, json or binary column) which has to be resolved before it
+     * can reach the query builder.
+     */
+    for (const [name, value] of Object.entries(set)) {
+      updateSet[name] = meta.findRelationWithPropertyPath(name)
+        ? valueOrID(value)
+        : await resolveLazy(repo, {}, name, value);
+    }
 
     const { versionColumn, updateDateColumn } = meta;
 
