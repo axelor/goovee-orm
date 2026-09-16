@@ -372,4 +372,151 @@ describe("client bulk operations tests", async () => {
       );
     }
   });
+
+  it("should bulk update lazy text and json fields", async () => {
+    await client.contact.create({
+      data: {
+        firstName: "Lazy",
+        lastName: "Bulk",
+        notes: Promise.resolve("before"),
+        attrs: Promise.resolve({ stage: "before" }),
+      },
+    });
+
+    const updated = await client.contact.updateAll({
+      set: {
+        notes: Promise.resolve("after"),
+        attrs: Promise.resolve({ stage: "after" }),
+      },
+      where: { firstName: { eq: "Lazy" } },
+    });
+
+    expect(updated).toBe(1);
+
+    const result = await client.contact.findOne({
+      where: { firstName: { eq: "Lazy" } },
+      select: { notes: true, attrs: true },
+    });
+
+    expect(await result?.notes).toBe("after");
+    expect(await result?.attrs).toMatchObject({ stage: "after" });
+  });
+
+  it("should bulk update a lazy field with a value read from another record", async () => {
+    const source = await client.contact.create({
+      data: {
+        firstName: "Source",
+        lastName: "Bulk",
+        notes: Promise.resolve("source notes"),
+      },
+      select: { notes: true },
+    });
+
+    await client.contact.create({
+      data: { firstName: "Target", lastName: "Bulk" },
+    });
+
+    await client.contact.updateAll({
+      set: { notes: source.notes },
+      where: { firstName: { eq: "Target" } },
+    });
+
+    const result = await client.contact.findOne({
+      where: { firstName: { eq: "Target" } },
+      select: { notes: true },
+    });
+
+    expect(await result?.notes).toBe("source notes");
+  });
+
+  it("should clear a lazy field on bulk update", async () => {
+    await client.contact.create({
+      data: {
+        firstName: "Clear",
+        lastName: "Bulk",
+        notes: Promise.resolve("some notes"),
+      },
+    });
+
+    await client.contact.updateAll({
+      set: { notes: null },
+      where: { firstName: { eq: "Clear" } },
+    });
+
+    const result = await client.contact.findOne({
+      where: { firstName: { eq: "Clear" } },
+      select: { notes: true },
+    });
+
+    expect(await result?.notes).toBeNull();
+  });
+
+  it("should bulk update a binary field across matched records", async () => {
+    // when working with binary fields, always use transaction
+    await client.$transaction(async (c) => {
+      await c.contact.create({
+        data: { firstName: "First", lastName: "Binary" },
+      });
+      await c.contact.create({
+        data: { firstName: "Second", lastName: "Binary" },
+      });
+
+      const updated = await c.contact.updateAll({
+        set: { image: Promise.resolve(Buffer.from("bulk image", "ascii")) },
+        where: { lastName: { eq: "Binary" } },
+      });
+
+      expect(updated).toBe(2);
+
+      const rows = await c.contact.find({
+        where: { lastName: { eq: "Binary" } },
+        select: { firstName: true, image: true },
+        orderBy: { firstName: "ASC" },
+      });
+
+      expect(rows.length).toBe(2);
+      for (const row of rows) {
+        expect((await row.image)?.toString()).toBe("bulk image");
+      }
+    });
+  });
+
+  it("should not disturb sibling records when rewriting one bulk updated binary field", async () => {
+    // when working with binary fields, always use transaction
+    await client.$transaction(async (c) => {
+      const first = await c.contact.create({
+        data: { firstName: "First", lastName: "Rewrite" },
+      });
+      await c.contact.create({
+        data: { firstName: "Second", lastName: "Rewrite" },
+      });
+
+      await c.contact.updateAll({
+        set: { image: Promise.resolve(Buffer.from("shared", "ascii")) },
+        where: { lastName: { eq: "Rewrite" } },
+      });
+
+      /*
+       * Every write allocates a new large object, so rewriting one record
+       * repoints only that record and leaves the other one untouched.
+       */
+      await c.contact.update({
+        data: {
+          id: first.id,
+          version: 2,
+          image: Promise.resolve(Buffer.from("rewritten", "ascii")),
+        },
+      });
+
+      const rows = await c.contact.find({
+        where: { lastName: { eq: "Rewrite" } },
+        select: { firstName: true, image: true },
+        orderBy: { firstName: "ASC" },
+      });
+
+      expect(rows.length).toBe(2);
+      expect((await rows[0].image)?.toString()).toBe("rewritten");
+      expect((await rows[1].image)?.toString()).toBe("shared");
+    });
+  });
 });
