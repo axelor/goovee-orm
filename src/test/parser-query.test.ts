@@ -404,6 +404,91 @@ describe("query parser tests", async () => {
     });
   });
 
+  it("should keep other conditions next to a null check on relation id", () => {
+    const repo = getContactRepo();
+    const parseWhere = (where: QueryOptions<Contact>["where"]) => {
+      const opts: QueryOptions<Contact> = { where };
+      return parseQuery(client, repo, opts);
+    };
+
+    expect(parseWhere({ title: { id: { ne: null }, name: "Mr" } })).toEqual({
+      select: expect.anything(),
+      joins: { "self.title": "self_title" },
+      where: "self.title IS NOT NULL AND self_title.name = :p0",
+      params: { p0: "Mr" },
+    });
+
+    expect(
+      parseWhere({
+        title: { id: { ne: null }, OR: [{ name: "Mr" }, { name: null }] },
+      }),
+    ).toMatchObject({
+      joins: { "self.title": "self_title" },
+      where:
+        "self.title IS NOT NULL AND (self_title.name = :p0 OR self_title.name IS NULL)",
+      params: { p0: "Mr" },
+    });
+
+    expect(
+      parseWhere({ title: { id: { ne: null, in: ["1", "2"] } } }),
+    ).toMatchObject({
+      joins: { "self.title": "self_title" },
+      where: "self.title IS NOT NULL AND self_title.id IN (:p0, :p1)",
+      params: { p0: "1", p1: "2" },
+    });
+
+    for (const id of [null, { eq: null }]) {
+      expect(parseWhere({ title: { id, name: "Mr" } })).toMatchObject({
+        joins: { "self.title": "self_title" },
+        where: "self.title IS NULL AND self_title.name = :p0",
+        params: { p0: "Mr" },
+      });
+    }
+  });
+
+  it("should not join for a null check on relation id alone", () => {
+    const repo = getContactRepo();
+    const res = parseQuery(client, repo, {
+      where: { title: { id: { ne: null }, name: undefined, OR: [] } },
+    });
+
+    expect(res.where).toBe("self.title IS NOT NULL");
+    expect(res.joins ?? {}).toEqual({});
+  });
+
+  it("should combine null checks on relation id with nested and negated conditions", () => {
+    const repo = getContactRepo();
+    const parseWhere = (where: QueryOptions<Contact>["where"]) => {
+      const opts: QueryOptions<Contact> = { where };
+      return parseQuery(client, repo, opts);
+    };
+
+    expect(
+      parseWhere({
+        addresses: { country: { id: { ne: null }, code: "FR" } },
+      }),
+    ).toMatchObject({
+      joins: {
+        "self.addresses": "self_addresses",
+        "self_addresses.country": "self_addresses_country",
+      },
+      where:
+        "self_addresses.country IS NOT NULL AND self_addresses_country.code = :p0",
+      params: { p0: "FR" },
+    });
+
+    expect(
+      parseWhere({ NOT: [{ title: { id: { ne: null }, name: "Mr" } }] }),
+    ).toMatchObject({
+      where: "NOT(self.title IS NOT NULL AND self_title.name = :p0)",
+      params: { p0: "Mr" },
+    });
+
+    expect(parseWhere({ title: { id: { eq: null, ne: null } } }).where).toBe(
+      "self.title IS NULL AND self.title IS NOT NULL",
+    );
+  });
+
   it("should parse orderBy", async () => {
     const opts: QueryOptions<Contact> = {
       select: {
