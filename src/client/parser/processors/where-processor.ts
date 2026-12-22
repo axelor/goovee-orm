@@ -84,22 +84,50 @@ export class WhereProcessor {
     alias: string,
     repo: Repository<any>,
   ): WhereResult | null {
-    // is null
-    if (value?.id === null || value?.id?.eq === null) {
-      return { where: `${name} IS NULL`, params: {}, joins: {} };
-    }
-    // not null
-    if (value?.id?.ne === null) {
-      return { where: `${name} IS NOT NULL`, params: {}, joins: {} };
+    const { nullChecks, rest } = this.splitNullIdChecks(value, name);
+    if (nullChecks.length > 0 && Object.keys(rest).length === 0) {
+      return acceptWhereCauses(nullChecks);
     }
 
     const rRepo = this.joinHandler.getRelationRepository(repo, relation);
-    const w = this.process(rRepo, value, alias);
-    if (w) {
-      w.joins = { ...w.joins, [name]: alias };
-      return w;
+    const w = this.process(rRepo, rest, alias);
+    if (w) w.joins = { ...w.joins, [name]: alias };
+    if (nullChecks.length === 0) return w ?? null;
+    return acceptWhereCauses(w?.where ? [...nullChecks, w] : nullChecks);
+  }
+
+  /**
+   * Null checks on the id of a relation are made on the relation column itself,
+   * so they need no join. The other conditions are returned as `rest`.
+   */
+  private splitNullIdChecks(
+    value: any,
+    name: string,
+  ): { nullChecks: WhereResult[]; rest: WhereOptions<any> } {
+    const isNull = value?.id === null || value?.id?.eq === null;
+    const isNotNull = value?.id?.ne === null;
+    if (!isNull && !isNotNull) return { nullChecks: [], rest: value };
+
+    const nullChecks: WhereResult[] = [];
+    if (isNull) {
+      nullChecks.push({ where: `${name} IS NULL`, params: {}, joins: {} });
     }
-    return null;
+    if (isNotNull) {
+      nullChecks.push({ where: `${name} IS NOT NULL`, params: {}, joins: {} });
+    }
+
+    const { id, ...others } = value;
+    const idOperators = Object.entries(id ?? {}).filter(
+      ([operator, operand]) =>
+        operand !== undefined &&
+        !(operand === null && (operator === "eq" || operator === "ne")),
+    );
+    const rest: Record<string, unknown> = Object.fromEntries(
+      Object.entries(others).filter(([, condition]) => condition !== undefined),
+    );
+    if (idOperators.length > 0) rest.id = Object.fromEntries(idOperators);
+
+    return { nullChecks, rest };
   }
 
   private makeWhere(
